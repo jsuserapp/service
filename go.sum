@@ -1,0 +1,4 @@
+github.com/jsuserapp/jufmt v0.0.0-20260317015535-3de85f866035 h1:WWFhPl77XGJCfhp9mo3cqXXjfZRxBzjX5O4ZjbrZwaw=
+github.com/jsuserapp/jufmt v0.0.0-20260317015535-3de85f866035/go.mod h1:/Xh2A6j6ez8vVfqI5lA3BWbuFHBzscyjrkO8JaKeJSc=
+golang.org/x/sys v0.42.0 h1:omrd2nAlyT5ESRdCLYdm3+fMfNFE/+Rf4bDIQImRJeo=
+golang.org/x/sys v0.42.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
