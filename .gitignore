@@ -1,0 +1,9 @@
+/data/
+/main/
+/backup/
+/.idea/
+/res/
+/.svn/
+/ju.iml/
+*.exe
+*.log

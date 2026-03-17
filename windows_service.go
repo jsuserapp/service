@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jsuserapp/jufmt"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -19,17 +20,36 @@ func printHelp(name string) {
 	fmt.Printf("用法: %s [command]\n", name)
 	fmt.Println("命令:") //
 	fmt.Printf("  无参数\t直接运行，业务函数会被调用，执行服务的主功能\n")
-	fmt.Printf("  %s\t安装系统服务 (需要 管理员 权限)\n", color.Blue.Sprintf("%s", CmdInstall))
-	fmt.Printf("  %s\t卸载系统服务 (需要 管理员 权限)\n", color.Blue.Sprintf("%s", CmdUninstall))
-	fmt.Printf("  %s\t\t启动服务\n", color.Blue.Sprintf("%s", CmdStart))
-	fmt.Printf("  %s\t\t停止服务\n", color.Blue.Sprintf("%s", CmdStop))
-	fmt.Printf("  %s 或 %s\t\t打印调用说明\n", color.Blue.Sprintf("%s", CmdHelp), color.Blue.Sprintf("%s", "?"))
+	fmt.Printf("  %s\t安装系统服务 (需要 管理员 权限)\n", jufmt.Blue.Sprintf("%s", CmdInstall))
+	fmt.Printf("  %s\t卸载系统服务 (需要 管理员 权限)\n", jufmt.Blue.Sprintf("%s", CmdUninstall))
+	fmt.Printf("  %s\t\t启动服务\n", jufmt.Blue.Sprintf("%s", CmdStart))
+	fmt.Printf("  %s\t\t停止服务\n", jufmt.Blue.Sprintf("%s", CmdStop))
+	fmt.Printf("  %s 或 %s\t\t打印调用说明\n", jufmt.Blue.Sprintf("%s", CmdHelp), jufmt.Blue.Sprintf("%s", "?"))
+}
+func getExeDirectory() string {
+	// 1. 获取当前正在执行的 exe 的完整路径
+	exePath, err := os.Executable()
+	if err != nil {
+		jufmt.Red.Println(err.Error())
+		return ""
+	}
+
+	// 2. 获取该路径所属的文件夹
+	return filepath.Dir(exePath)
+}
+
+// changeWorkingDirectory 将当前进程的工作目录切换到该文件夹
+func changeWorkingDirectory(workDir string) {
+	err := os.Chdir(workDir)
+	if err != nil {
+		jufmt.Red.Println(err.Error())
+	}
 }
 
 func StartService(name, desc string, run func()) {
-	workDir := ju.GetExeDirectory()
+	workDir := getExeDirectory()
 	if workDir != "" {
-		ju.ChangeWorkingDirectory(workDir)
+		changeWorkingDirectory(workDir)
 	}
 	inService, err := svc.IsWindowsService()
 	if err != nil {
@@ -159,34 +179,9 @@ func controlService(name string, c svc.Cmd, to svc.State) error {
 	}
 	return nil
 }
-func exePath() (string, error) {
-	prog := os.Args[0]
-	p, err := filepath.Abs(prog)
-	if err != nil {
-		return "", err
-	}
-	fi, err := os.Stat(p)
-	if err == nil {
-		if !fi.Mode().IsDir() {
-			return p, nil
-		}
-		err = fmt.Errorf("%s is directory", p)
-	}
-	if filepath.Ext(p) == "" {
-		p += ".exe"
-		fi, err := os.Stat(p)
-		if err == nil {
-			if !fi.Mode().IsDir() {
-				return p, nil
-			}
-			err = fmt.Errorf("%s is directory", p)
-		}
-	}
-	return "", err
-}
 
 func installService(name, displayName, desc string) error {
-	exepath, err := exePath()
+	exepath, err := os.Executable()
 	if err != nil {
 		return err
 	}
