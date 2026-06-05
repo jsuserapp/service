@@ -7,9 +7,9 @@ const (
 	CmdStop      = "stop"
 	CmdHelp      = "help"
 
-	//CmdRestart Linux 专用，Win服务这个功能由系统自动完成
+	// CmdRestart is Linux-only; Windows services rely on the system for restart behavior.
 	CmdRestart = "restart"
-	//CmdStatus Linux 专用
+	// CmdStatus is Linux-only.
 	CmdStatus = "status"
 
 	cmdDisable      = "disable"

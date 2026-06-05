@@ -3,43 +3,40 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"text/template"
 
 	"github.com/jsuserapp/jufmt"
 )
 
-// linuxService Linux 服务器结构
+// linuxService holds the service name and description for Linux/systemd operations.
 //
-// 应用运行参数
+// Application invocation:
 //
-// ./appname (无参数) 执行服务的主功能
-//
-// ./appname install 安装服务
-//
-// ./appname uninstall 卸载服务
-//
-// ./appname start 或者 systemctl start appname 启动服务
-//
-// ./appname restart 或者 systemctl restart appname 重启服务
-//
-// ./appname stop 或者 systemctl stop appname 停止服务
-//
-// ./appname status 或者 systemctl status appname 查看服务状态
-//
-// ./appname help 或者 ? 打印命令帮助信息
+//	./appname              run the main service logic (no arguments)
+//	./appname install      install the service
+//	./appname uninstall    uninstall the service
+//	./appname start        start the service (or: systemctl start appname)
+//	./appname restart      restart the service (or: systemctl restart appname)
+//	./appname stop         stop the service (or: systemctl stop appname)
+//	./appname status       show service status (or: systemctl status appname)
+//	./appname help or ?    print usage
 type linuxService struct {
 	name string
 	desc string
 }
 
-// serviceTemplate 是 systemd 配置文件的模板
-// {{.Path}} 是可执行文件的绝对路径
-// {{.WorkDir}} 是工作目录
+// serviceTemplate is the systemd unit file template.
+// {{.Path}} is the absolute path to the executable.
+// {{.WorkDir}} is the working directory.
 const serviceTemplate = `[Unit]
 Description={{.Desc}}
 After=network.target
@@ -47,7 +44,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory={{.WorkDir}}
-ExecStart={{.Path}}
+ExecStart="{{.Path}}"
 Restart=always
 RestartSec=5s
 
@@ -55,71 +52,93 @@ RestartSec=5s
 WantedBy=multi-user.target
 `
 
-// StartService 在Main函数中调用，Start 会获取应用的启动参数，如果没有启动参数，这个函数会打印命令的帮助信息
+var serviceTmpl = template.Must(template.New("service").Parse(serviceTemplate))
+
+// StartService parses CLI arguments from main. When no arguments are given, it runs the business logic directly.
 //
-// @name 服务的名称，为了避免混淆，通常设置为和可执行文件同名，name 不能为空，否则函数会返回 false。
+// name is the service name, usually the same as the executable; must not be empty.
 //
-// @desc 服务的功能描述，这个值可以为空，会默认设置为服务名称
+// desc is the service description; defaults to "name service" when empty.
 //
-// @run 服务的业务函数，当启动参数设置为 run 时，run才会被调用。
-//
-// @return 名称为空时，函数会返回 false，其它情况都会返回true
-//
-// 在windows下，仍然可以使用 run 参数来运行程序，这通常方便调试，但是不能执行其它 Linux 对服务的操作
-// noinspection GoUnusedExportedFunction
-func StartService(name, desc string, run func()) bool {
+// run is the business function invoked on direct start; listen on ctx.Done() for graceful shutdown.
+func StartService(name, desc string, run func(context.Context)) error {
 	if name == "" {
-		jufmt.Red.Println("服务名称不能为空")
-		return false
+		return errors.New("service name must not be empty")
 	}
 	if desc == "" {
 		desc = name + " service"
 	}
-	// 获取命令行参数
+	if workDir := getExeDirectory(); workDir != "" {
+		changeWorkingDirectory(workDir)
+	}
+
 	args := os.Args
 	if len(args) < 2 {
-		if run != nil {
-			run()
-		} else {
-			jufmt.Red.Println("服务的业务函数为空")
+		if run == nil {
+			return errors.New("service run function is nil")
 		}
-		return true
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer cancel()
+		run(ctx)
+		return nil
 	}
 
 	ls := &linuxService{name: name, desc: desc}
-	action := args[1]
+	action := strings.ToLower(args[1])
 
 	switch action {
 	case CmdHelp, "?":
 		ls.printHelp()
+		return nil
 	case CmdInstall:
-		ls.installService()
+		return ls.installService()
 	case CmdUninstall:
-		ls.uninstallService()
+		return ls.uninstallService()
 	case CmdStart:
-		ls.systemctl(CmdStart)
+		return ls.systemctl(CmdStart)
 	case CmdStop:
-		ls.systemctl(CmdStop)
+		return ls.systemctl(CmdStop)
 	case CmdRestart:
-		ls.systemctl(CmdRestart)
+		return ls.systemctl(CmdRestart)
 	case CmdStatus:
-		ls.systemctl(CmdStatus)
+		return ls.systemctl(CmdStatus)
 	default:
 		ls.printHelp()
+		return nil
 	}
-	return true
 }
 
-func (ls *linuxService) installService() {
-	// 1. 获取当前程序的绝对路径
+func getExeDirectory() string {
 	exePath, err := os.Executable()
 	if err != nil {
-		log.Fatalf("获取程序路径失败: %v", err)
+		jufmt.Red.Println(err.Error())
+		return ""
 	}
-	exePath, _ = filepath.Abs(exePath)
+	exePath, err = filepath.Abs(exePath)
+	if err != nil {
+		jufmt.Red.Println(err.Error())
+		return ""
+	}
+	return filepath.Dir(exePath)
+}
+
+func changeWorkingDirectory(workDir string) {
+	if err := os.Chdir(workDir); err != nil {
+		jufmt.Red.Println(err.Error())
+	}
+}
+
+func (ls *linuxService) installService() error {
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("failed to get executable path: %w", err)
+	}
+	exePath, err = filepath.Abs(exePath)
+	if err != nil {
+		return fmt.Errorf("failed to get absolute executable path: %w", err)
+	}
 	workDir := filepath.Dir(exePath)
 
-	// 2. 准备 Service 文件内容
 	serviceContent := struct {
 		Desc    string
 		Path    string
@@ -130,62 +149,67 @@ func (ls *linuxService) installService() {
 		WorkDir: workDir,
 	}
 
-	// 3. 定义 Service 文件路径 (/etc/systemd/system/juserv.service)
 	serviceFile := fmt.Sprintf("/etc/systemd/system/%s.service", ls.name)
 
-	// 4. 写入文件
+	if _, err := os.Stat(serviceFile); err == nil {
+		return fmt.Errorf("service %s already exists", ls.name)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("failed to check service file: %w", err)
+	}
+
 	f, err := os.Create(serviceFile)
 	if err != nil {
-		jufmt.Red.Println(fmt.Sprintf("无法创建服务文件 (请确保使用 sudo 运行): %v", err))
+		return fmt.Errorf("failed to create service file (run with sudo): %w", err)
 	}
-	defer func(f *os.File) {
-		_ = f.Close()
-	}(f)
+	defer func() { _ = f.Close() }()
 
-	tmpl := template.Must(template.New("service").Parse(serviceTemplate))
-	err = tmpl.Execute(f, serviceContent)
-	if err != nil {
-		jufmt.Red.Println(fmt.Sprintf("写入服务文件失败: %v", err))
-		return
+	if err := serviceTmpl.Execute(f, serviceContent); err != nil {
+		return fmt.Errorf("failed to write service file: %w", err)
 	}
 
-	jufmt.Green.Println(fmt.Sprintf("服务文件已创建: %s", serviceFile))
+	jufmt.Green.Println(fmt.Sprintf("Service file created: %s", serviceFile))
 
-	// 5. 重载 systemd 并启用服务
-	ls.runCmd("systemctl", cmdDaemonReload)
-	ls.runCmd("systemctl", cmdEnable, ls.name)
-	jufmt.Green.Println("服务安装成功！可以使用 'juserv start' 启动。")
+	if !ls.runCmd("systemctl", cmdDaemonReload) {
+		return errors.New("systemctl daemon-reload failed")
+	}
+	if !ls.runCmd("systemctl", cmdEnable, ls.name) {
+		return fmt.Errorf("systemctl enable %s failed", ls.name)
+	}
+	jufmt.Green.Println(fmt.Sprintf("Service installed. Run '%s start' to start it.", ls.name))
+	return nil
 }
 
-func (ls *linuxService) uninstallService() {
-	// 1. 停止服务
+func (ls *linuxService) uninstallService() error {
 	ls.runCmd("systemctl", CmdStop, ls.name)
-	// 2. 禁用服务
 	ls.runCmd("systemctl", cmdDisable, ls.name)
 
-	// 3. 删除 Service 文件
 	serviceFile := fmt.Sprintf("/etc/systemd/system/%s.service", ls.name)
-	err := os.Remove(serviceFile)
-	if err != nil {
-		jufmt.Red.Println(fmt.Sprintf("警告: 删除服务文件失败 (可能不存在): %v", err))
-	} else {
-		jufmt.Green.Println(fmt.Sprintf("已删除服务文件: %s", serviceFile))
+	if err := os.Remove(serviceFile); err != nil && !os.IsNotExist(err) {
+		jufmt.Red.Println(fmt.Sprintf("Warning: failed to remove service file: %v", err))
+	} else if err == nil {
+		jufmt.Green.Println(fmt.Sprintf("Removed service file: %s", serviceFile))
 	}
 
-	// 4. 重载
-	ls.runCmd("systemctl", cmdDaemonReload)
-	jufmt.Green.Println("服务卸载完成。")
-}
-
-// systemctl 封装了启动、停止、重启命令
-func (ls *linuxService) systemctl(action string) {
-	jufmt.Green.Println(fmt.Sprintf("正在执行: systemctl %s %s ...", action, ls.name))
-	if ls.runCmd("systemctl", action, ls.name) {
-		jufmt.Green.Println("执行成功")
+	if !ls.runCmd("systemctl", cmdDaemonReload) {
+		return errors.New("systemctl daemon-reload failed")
 	}
+	jufmt.Green.Println("Service uninstalled.")
+	return nil
 }
 
-// 辅助函数：运行 shell 命令
+func (ls *linuxService) systemctl(action string) error {
+	jufmt.Green.Println(fmt.Sprintf("Running: systemctl %s %s ...", action, ls.name))
+	args := []string{action, ls.name}
+	if action == CmdStatus {
+		args = []string{action, "--no-pager", ls.name}
+	}
+	if !ls.runCmd("systemctl", args...) {
+		return fmt.Errorf("systemctl %s %s failed", action, ls.name)
+	}
+	jufmt.Green.Println("Done.")
+	return nil
+}
+
 func (ls *linuxService) runCmd(name string, args ...string) bool {
 	cmd := exec.Command(name, args...)
 	cmd.Stdout = os.Stdout
@@ -198,14 +222,14 @@ func (ls *linuxService) runCmd(name string, args ...string) bool {
 }
 
 func (ls *linuxService) printHelp() {
-	fmt.Printf("用法: %s [command]\n", ls.name)
-	fmt.Println("命令:")
-	fmt.Printf("  无参数\t直接运行，业务函数会被调用，执行服务的主功能\n")
-	fmt.Printf("  %s\t安装系统服务 (需要 root 权限)\n", jufmt.Blue.Sprintf("%s", CmdInstall))
-	fmt.Printf("  %s\t卸载系统服务 (需要 root 权限)\n", jufmt.Blue.Sprintf("%s", CmdUninstall))
-	fmt.Printf("  %s\t\t启动服务\n", jufmt.Blue.Sprintf("%s", CmdStart))
-	fmt.Printf("  %s\t\t停止服务\n", jufmt.Blue.Sprintf("%s", CmdStop))
-	fmt.Printf("  %s\t重启服务\n", jufmt.Blue.Sprintf("%s", CmdRestart))
-	fmt.Printf("  %s\t查看状态\n", jufmt.Blue.Sprintf("%s", CmdStatus))
-	fmt.Printf("  %s 或 %s\t\t打印调用说明\n", jufmt.Blue.Sprintf("%s", CmdHelp), jufmt.Blue.Sprintf("%s", "?"))
+	fmt.Printf("Usage: %s [command]\n", ls.name)
+	fmt.Println("Commands:")
+	fmt.Printf("  (no args)\tRun the business function directly\n")
+	fmt.Printf("  %s\tInstall system service (requires root)\n", jufmt.Blue.Sprintf("%s", CmdInstall))
+	fmt.Printf("  %s\tUninstall system service (requires root)\n", jufmt.Blue.Sprintf("%s", CmdUninstall))
+	fmt.Printf("  %s\t\tStart service\n", jufmt.Blue.Sprintf("%s", CmdStart))
+	fmt.Printf("  %s\t\tStop service\n", jufmt.Blue.Sprintf("%s", CmdStop))
+	fmt.Printf("  %s\tRestart service\n", jufmt.Blue.Sprintf("%s", CmdRestart))
+	fmt.Printf("  %s\tShow status\n", jufmt.Blue.Sprintf("%s", CmdStatus))
+	fmt.Printf("  %s or %s\tPrint this help\n", jufmt.Blue.Sprintf("%s", CmdHelp), jufmt.Blue.Sprintf("%s", "?"))
 }

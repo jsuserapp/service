@@ -3,11 +3,14 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jsuserapp/jufmt"
@@ -17,92 +20,110 @@ import (
 )
 
 func printHelp(name string) {
-	fmt.Printf("用法: %s [command]\n", name)
-	fmt.Println("命令:") //
-	fmt.Printf("  无参数\t直接运行，业务函数会被调用，执行服务的主功能\n")
-	fmt.Printf("  %s\t安装系统服务 (需要 管理员 权限)\n", jufmt.Blue.Sprintf("%s", CmdInstall))
-	fmt.Printf("  %s\t卸载系统服务 (需要 管理员 权限)\n", jufmt.Blue.Sprintf("%s", CmdUninstall))
-	fmt.Printf("  %s\t\t启动服务\n", jufmt.Blue.Sprintf("%s", CmdStart))
-	fmt.Printf("  %s\t\t停止服务\n", jufmt.Blue.Sprintf("%s", CmdStop))
-	fmt.Printf("  %s 或 %s\t\t打印调用说明\n", jufmt.Blue.Sprintf("%s", CmdHelp), jufmt.Blue.Sprintf("%s", "?"))
+	fmt.Printf("Usage: %s [command]\n", name)
+	fmt.Println("Commands:")
+	fmt.Printf("  (no args)\tRun the business function directly\n")
+	fmt.Printf("  %s\tInstall system service (requires administrator)\n", jufmt.Blue.Sprintf("%s", CmdInstall))
+	fmt.Printf("  %s\tUninstall system service (requires administrator)\n", jufmt.Blue.Sprintf("%s", CmdUninstall))
+	fmt.Printf("  %s\t\tStart service\n", jufmt.Blue.Sprintf("%s", CmdStart))
+	fmt.Printf("  %s\t\tStop service\n", jufmt.Blue.Sprintf("%s", CmdStop))
+	fmt.Printf("  %s or %s\tPrint this help\n", jufmt.Blue.Sprintf("%s", CmdHelp), jufmt.Blue.Sprintf("%s", "?"))
 }
+
 func getExeDirectory() string {
-	// 1. 获取当前正在执行的 exe 的完整路径
 	exePath, err := os.Executable()
 	if err != nil {
 		jufmt.Red.Println(err.Error())
 		return ""
 	}
-
-	// 2. 获取该路径所属的文件夹
 	return filepath.Dir(exePath)
 }
 
-// changeWorkingDirectory 将当前进程的工作目录切换到该文件夹
 func changeWorkingDirectory(workDir string) {
-	err := os.Chdir(workDir)
-	if err != nil {
+	if err := os.Chdir(workDir); err != nil {
 		jufmt.Red.Println(err.Error())
 	}
 }
 
-func StartService(name, desc string, run func()) {
-	workDir := getExeDirectory()
-	if workDir != "" {
+// StartService parses CLI arguments from main. When no arguments are given, it runs the business logic directly.
+//
+// name is the service name, usually the same as the executable; must not be empty.
+//
+// desc is the service description; defaults to "name service" when empty.
+//
+// run is the business function invoked on direct start; listen on ctx.Done() for graceful shutdown.
+func StartService(name, desc string, run func(context.Context)) error {
+	if name == "" {
+		return errors.New("service name must not be empty")
+	}
+	if desc == "" {
+		desc = name + " service"
+	}
+	if workDir := getExeDirectory(); workDir != "" {
 		changeWorkingDirectory(workDir)
 	}
+
 	inService, err := svc.IsWindowsService()
 	if err != nil {
-		log.Fatalf("failed to determine if we are running in service: %v", err)
+		return fmt.Errorf("failed to determine if we are running in service: %w", err)
 	}
 	if inService {
-		_ = svc.Run(name, &winService{onRun: run})
-		return
+		return svc.Run(name, &winService{onRun: run})
 	}
 
 	if len(os.Args) < 2 {
-		if run != nil {
-			run()
+		if run == nil {
+			return errors.New("service run function is nil")
 		}
-		return
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer cancel()
+		run(ctx)
+		return nil
 	}
 
 	cmd := strings.ToLower(os.Args[1])
 	switch cmd {
 	case CmdHelp, "?":
 		printHelp(name)
+		return nil
 	case CmdInstall:
-		err = installService(name, name+" service", desc)
+		return installService(name, desc, desc)
 	case CmdUninstall:
-		err = removeService(name)
+		return removeService(name)
 	case CmdStart:
-		err = startService(name)
+		return startService(name)
 	case CmdStop:
-		err = controlService(name, svc.Stop, svc.Stopped)
+		return controlService(name, svc.Stop, svc.Stopped)
 	case cmdPause:
-		err = controlService(name, svc.Pause, svc.Paused)
+		return controlService(name, svc.Pause, svc.Paused)
 	case cmdContinue:
-		err = controlService(name, svc.Continue, svc.Running)
+		return controlService(name, svc.Continue, svc.Running)
 	default:
 		printHelp(name)
-	}
-	if err != nil {
-		log.Fatalf("failed to %s %s: %v", cmd, name, err)
+		return nil
 	}
 }
 
 type winService struct {
-	onRun func()
+	onRun func(context.Context)
 }
 
 func (m *winService) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (ssec bool, errno uint32) {
 	const cmdsAccepted = svc.AcceptStop | svc.AcceptShutdown | svc.AcceptPauseAndContinue
 	changes <- svc.Status{State: svc.StartPending}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		if m.onRun != nil {
-			m.onRun()
+			m.onRun(ctx)
 		}
 	}()
+
 	changes <- svc.Status{State: svc.Running, Accepts: cmdsAccepted}
 loop:
 	for {
@@ -112,6 +133,7 @@ loop:
 			case svc.Interrogate:
 				changes <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
+				cancel()
 				break loop
 			case svc.Pause:
 				changes <- svc.Status{State: svc.Paused, Accepts: cmdsAccepted}
@@ -122,6 +144,8 @@ loop:
 		}
 	}
 	changes <- svc.Status{State: svc.StopPending}
+	wg.Wait()
+	changes <- svc.Status{State: svc.Stopped}
 	return
 }
 
@@ -140,8 +164,7 @@ func startService(name string) error {
 	defer func(s *mgr.Service) {
 		_ = s.Close()
 	}(s)
-	err = s.Start()
-	if err != nil {
+	if err = s.Start(); err != nil {
 		return fmt.Errorf("could not start service: %v", err)
 	}
 	return nil
@@ -204,8 +227,7 @@ func installService(name, displayName, desc string) error {
 	defer func(s *mgr.Service) {
 		_ = s.Close()
 	}(s)
-	err = eventlog.InstallAsEventCreate(name, eventlog.Error|eventlog.Warning|eventlog.Info)
-	if err != nil {
+	if err = eventlog.InstallAsEventCreate(name, eventlog.Error|eventlog.Warning|eventlog.Info); err != nil {
 		_ = s.Delete()
 		return fmt.Errorf("SetupEventLogSource() failed: %s", err)
 	}
@@ -227,12 +249,10 @@ func removeService(name string) error {
 	defer func(s *mgr.Service) {
 		_ = s.Close()
 	}(s)
-	err = s.Delete()
-	if err != nil {
+	if err = s.Delete(); err != nil {
 		return err
 	}
-	err = eventlog.Remove(name)
-	if err != nil {
+	if err = eventlog.Remove(name); err != nil {
 		return fmt.Errorf("RemoveEventLogSource() failed: %s", err)
 	}
 	return nil
