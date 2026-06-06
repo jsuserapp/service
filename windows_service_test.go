@@ -13,3 +13,10 @@ func TestStartServiceEmptyName(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+func TestStartServiceWithOptionsNil(t *testing.T) {
+	err := StartServiceWithOptions(nil)
+	if err == nil {
+		t.Fatal("expected error for nil options")
+	}
+}

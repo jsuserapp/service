@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -19,24 +18,64 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-func printHelp(name string) {
-	fmt.Printf("Usage: %s [command]\n", name)
-	fmt.Println("Commands:")
-	fmt.Printf("  (no args)\tRun the business function directly\n")
-	fmt.Printf("  %s\tInstall system service (requires administrator)\n", jufmt.Blue.Sprintf("%s", CmdInstall))
-	fmt.Printf("  %s\tUninstall system service (requires administrator)\n", jufmt.Blue.Sprintf("%s", CmdUninstall))
-	fmt.Printf("  %s\t\tStart service\n", jufmt.Blue.Sprintf("%s", CmdStart))
-	fmt.Printf("  %s\t\tStop service\n", jufmt.Blue.Sprintf("%s", CmdStop))
-	fmt.Printf("  %s or %s\tPrint this help\n", jufmt.Blue.Sprintf("%s", CmdHelp), jufmt.Blue.Sprintf("%s", "?"))
+// StartServiceWithOptions parses CLI arguments and runs or manages the service using opt.
+func StartServiceWithOptions(opt *Options) error {
+	if err := normalizeOptions(opt); err != nil {
+		return err
+	}
+	if opt.WorkDir != "" {
+		changeWorkingDirectory(opt.WorkDir)
+	}
+
+	inService, err := svc.IsWindowsService()
+	if err != nil {
+		return fmt.Errorf("failed to determine if we are running in service: %w", err)
+	}
+	if inService {
+		return svc.Run(opt.Name, &winService{opt: opt})
+	}
+
+	if len(os.Args) < 2 {
+		if opt.Run == nil {
+			return errors.New("service run function is nil")
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer cancel()
+		opt.Run(ctx)
+		return nil
+	}
+
+	cmd := strings.ToLower(os.Args[1])
+	switch cmd {
+	case CmdHelp, "?":
+		printHelp(opt.Name)
+		return nil
+	case CmdInstall:
+		return installService(opt)
+	case CmdUninstall:
+		return removeService(opt.Name, opt.Windows)
+	case CmdStart:
+		return startService(opt.Name)
+	case CmdStop:
+		return controlService(opt.Name, svc.Stop, svc.Stopped)
+	case cmdPause:
+		return controlService(opt.Name, svc.Pause, svc.Paused)
+	case cmdContinue:
+		return controlService(opt.Name, svc.Continue, svc.Running)
+	default:
+		printHelp(opt.Name)
+		return nil
+	}
 }
 
-func getExeDirectory() string {
-	exePath, err := os.Executable()
-	if err != nil {
-		jufmt.Red.Println(err.Error())
-		return ""
-	}
-	return filepath.Dir(exePath)
+// StartService is a lightweight entry point equivalent to StartServiceWithOptions
+// with name, description, and run only.
+func StartService(name, desc string, run func(context.Context)) error {
+	return StartServiceWithOptions(&Options{
+		Name:        name,
+		Description: desc,
+		Run:         run,
+	})
 }
 
 func changeWorkingDirectory(workDir string) {
@@ -45,67 +84,8 @@ func changeWorkingDirectory(workDir string) {
 	}
 }
 
-// StartService parses CLI arguments from main. When no arguments are given, it runs the business logic directly.
-//
-// name is the service name, usually the same as the executable; must not be empty.
-//
-// desc is the service description; defaults to "name service" when empty.
-//
-// run is the business function invoked on direct start; listen on ctx.Done() for graceful shutdown.
-func StartService(name, desc string, run func(context.Context)) error {
-	if name == "" {
-		return errors.New("service name must not be empty")
-	}
-	if desc == "" {
-		desc = name + " service"
-	}
-	if workDir := getExeDirectory(); workDir != "" {
-		changeWorkingDirectory(workDir)
-	}
-
-	inService, err := svc.IsWindowsService()
-	if err != nil {
-		return fmt.Errorf("failed to determine if we are running in service: %w", err)
-	}
-	if inService {
-		return svc.Run(name, &winService{onRun: run})
-	}
-
-	if len(os.Args) < 2 {
-		if run == nil {
-			return errors.New("service run function is nil")
-		}
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer cancel()
-		run(ctx)
-		return nil
-	}
-
-	cmd := strings.ToLower(os.Args[1])
-	switch cmd {
-	case CmdHelp, "?":
-		printHelp(name)
-		return nil
-	case CmdInstall:
-		return installService(name, desc, desc)
-	case CmdUninstall:
-		return removeService(name)
-	case CmdStart:
-		return startService(name)
-	case CmdStop:
-		return controlService(name, svc.Stop, svc.Stopped)
-	case cmdPause:
-		return controlService(name, svc.Pause, svc.Paused)
-	case cmdContinue:
-		return controlService(name, svc.Continue, svc.Running)
-	default:
-		printHelp(name)
-		return nil
-	}
-}
-
 type winService struct {
-	onRun func(context.Context)
+	opt *Options
 }
 
 func (m *winService) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (ssec bool, errno uint32) {
@@ -119,8 +99,8 @@ func (m *winService) Execute(args []string, r <-chan svc.ChangeRequest, changes 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if m.onRun != nil {
-			m.onRun(ctx)
+		if m.opt.Run != nil {
+			m.opt.Run(ctx)
 		}
 	}()
 
@@ -144,9 +124,30 @@ loop:
 		}
 	}
 	changes <- svc.Status{State: svc.StopPending}
-	wg.Wait()
+
+	waitDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(m.opt.StopTimeout):
+	}
+
 	changes <- svc.Status{State: svc.Stopped}
 	return
+}
+
+func printHelp(name string) {
+	fmt.Printf("Usage: %s [command]\n", name)
+	fmt.Println("Commands:")
+	fmt.Printf("  (no args)\tRun the business function directly\n")
+	fmt.Printf("  %s\tInstall system service (requires administrator)\n", jufmt.Blue.Sprintf("%s", CmdInstall))
+	fmt.Printf("  %s\tUninstall system service (requires administrator)\n", jufmt.Blue.Sprintf("%s", CmdUninstall))
+	fmt.Printf("  %s\t\tStart service\n", jufmt.Blue.Sprintf("%s", CmdStart))
+	fmt.Printf("  %s\t\tStop service\n", jufmt.Blue.Sprintf("%s", CmdStop))
+	fmt.Printf("  %s or %s\tPrint this help\n", jufmt.Blue.Sprintf("%s", CmdHelp), jufmt.Blue.Sprintf("%s", "?"))
 }
 
 func startService(name string) error {
@@ -203,11 +204,33 @@ func controlService(name string, c svc.Cmd, to svc.State) error {
 	return nil
 }
 
-func installService(name, displayName, desc string) error {
-	exepath, err := os.Executable()
-	if err != nil {
-		return err
+func windowsStartType(opt *Options) uint32 {
+	switch effectiveStartType(opt) {
+	case StartManual:
+		return mgr.StartManual
+	case StartDelayedAutomatic:
+		return mgr.StartAutomatic
+	default:
+		return mgr.StartAutomatic
 	}
+}
+
+func windowsDelayedAutoStart(opt *Options) bool {
+	if effectiveStartType(opt) == StartDelayedAutomatic {
+		return true
+	}
+	if effectiveStartType(opt) == StartManual {
+		return false
+	}
+	return *opt.Windows.DelayedAutoStart
+}
+
+func installService(opt *Options) error {
+	binaryPath := opt.Executable
+	for _, arg := range opt.Args {
+		binaryPath += " " + arg
+	}
+
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -215,26 +238,40 @@ func installService(name, displayName, desc string) error {
 	defer func(m *mgr.Mgr) {
 		_ = m.Disconnect()
 	}(m)
-	s, err := m.OpenService(name)
+	s, err := m.OpenService(opt.Name)
 	if err == nil {
 		_ = s.Close()
-		return fmt.Errorf("service %s already exists", name)
+		return fmt.Errorf("service %s already exists", opt.Name)
 	}
-	s, err = m.CreateService(name, exepath, mgr.Config{DisplayName: displayName, Description: desc, DelayedAutoStart: true, StartType: mgr.StartAutomatic})
+
+	cfg := mgr.Config{
+		DisplayName:      opt.DisplayName,
+		Description:      opt.Description,
+		StartType:        windowsStartType(opt),
+		DelayedAutoStart: windowsDelayedAutoStart(opt),
+		Dependencies:     opt.Windows.Dependencies,
+		ServiceStartName: opt.Windows.ServiceAccount,
+		Password:         opt.Windows.Password,
+	}
+
+	s, err = m.CreateService(opt.Name, binaryPath, cfg)
 	if err != nil {
 		return err
 	}
 	defer func(s *mgr.Service) {
 		_ = s.Close()
 	}(s)
-	if err = eventlog.InstallAsEventCreate(name, eventlog.Error|eventlog.Warning|eventlog.Info); err != nil {
-		_ = s.Delete()
-		return fmt.Errorf("SetupEventLogSource() failed: %s", err)
+
+	if *opt.Windows.InstallEventLog {
+		if err = eventlog.InstallAsEventCreate(opt.Name, eventlog.Error|eventlog.Warning|eventlog.Info); err != nil {
+			_ = s.Delete()
+			return fmt.Errorf("SetupEventLogSource() failed: %s", err)
+		}
 	}
 	return nil
 }
 
-func removeService(name string) error {
+func removeService(name string, win *WindowsOptions) error {
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -252,8 +289,10 @@ func removeService(name string) error {
 	if err = s.Delete(); err != nil {
 		return err
 	}
-	if err = eventlog.Remove(name); err != nil {
-		return fmt.Errorf("RemoveEventLogSource() failed: %s", err)
+	if win != nil && win.InstallEventLog != nil && *win.InstallEventLog {
+		if err = eventlog.Remove(name); err != nil {
+			return fmt.Errorf("RemoveEventLogSource() failed: %s", err)
+		}
 	}
 	return nil
 }

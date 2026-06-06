@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"text/template"
@@ -17,109 +16,95 @@ import (
 	"github.com/jsuserapp/jufmt"
 )
 
-// linuxService holds the service name and description for Linux/systemd operations.
-//
-// Application invocation:
-//
-//	./appname              run the main service logic (no arguments)
-//	./appname install      install the service
-//	./appname uninstall    uninstall the service
-//	./appname start        start the service (or: systemctl start appname)
-//	./appname restart      restart the service (or: systemctl restart appname)
-//	./appname stop         stop the service (or: systemctl stop appname)
-//	./appname status       show service status (or: systemctl status appname)
-//	./appname help or ?    print usage
-type linuxService struct {
-	name string
-	desc string
-}
-
 // serviceTemplate is the systemd unit file template.
-// {{.Path}} is the absolute path to the executable.
-// {{.WorkDir}} is the working directory.
 const serviceTemplate = `[Unit]
 Description={{.Desc}}
-After=network.target
-
+{{if .After}}After={{.After}}
+{{end}}{{if .Wants}}Wants={{.Wants}}
+{{end}}{{if .Requires}}Requires={{.Requires}}
+{{end}}
 [Service]
-Type=simple
+Type={{.Type}}
 WorkingDirectory={{.WorkDir}}
-ExecStart="{{.Path}}"
-Restart=always
-RestartSec=5s
-
+ExecStart={{.ExecStart}}
+{{.EnvLines}}Restart={{.Restart}}
+RestartSec={{.RestartSec}}
+{{if .User}}User={{.User}}
+{{end}}{{if .Group}}Group={{.Group}}
+{{end}}{{.ExtraLines}}
 [Install]
 WantedBy=multi-user.target
 `
 
+type unitFileData struct {
+	Desc       string
+	After      string
+	Wants      string
+	Requires   string
+	Type       string
+	WorkDir    string
+	ExecStart  string
+	EnvLines   string
+	Restart    string
+	RestartSec string
+	User       string
+	Group      string
+	ExtraLines string
+}
+
 var serviceTmpl = template.Must(template.New("service").Parse(serviceTemplate))
 
-// StartService parses CLI arguments from main. When no arguments are given, it runs the business logic directly.
-//
-// name is the service name, usually the same as the executable; must not be empty.
-//
-// desc is the service description; defaults to "name service" when empty.
-//
-// run is the business function invoked on direct start; listen on ctx.Done() for graceful shutdown.
-func StartService(name, desc string, run func(context.Context)) error {
-	if name == "" {
-		return errors.New("service name must not be empty")
+// StartServiceWithOptions parses CLI arguments and runs or manages the service using opt.
+func StartServiceWithOptions(opt *Options) error {
+	if err := normalizeOptions(opt); err != nil {
+		return err
 	}
-	if desc == "" {
-		desc = name + " service"
-	}
-	if workDir := getExeDirectory(); workDir != "" {
-		changeWorkingDirectory(workDir)
+	if opt.WorkDir != "" {
+		changeWorkingDirectory(opt.WorkDir)
 	}
 
 	args := os.Args
 	if len(args) < 2 {
-		if run == nil {
+		if opt.Run == nil {
 			return errors.New("service run function is nil")
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
-		run(ctx)
+		opt.Run(ctx)
 		return nil
 	}
 
-	ls := &linuxService{name: name, desc: desc}
 	action := strings.ToLower(args[1])
-
 	switch action {
 	case CmdHelp, "?":
-		ls.printHelp()
+		printHelp(opt.Name)
 		return nil
 	case CmdInstall:
-		return ls.installService()
+		return installService(opt)
 	case CmdUninstall:
-		return ls.uninstallService()
+		return uninstallService(opt)
 	case CmdStart:
-		return ls.systemctl(CmdStart)
+		return systemctl(opt.Name, CmdStart)
 	case CmdStop:
-		return ls.systemctl(CmdStop)
+		return systemctl(opt.Name, CmdStop)
 	case CmdRestart:
-		return ls.systemctl(CmdRestart)
+		return systemctl(opt.Name, CmdRestart)
 	case CmdStatus:
-		return ls.systemctl(CmdStatus)
+		return systemctl(opt.Name, CmdStatus)
 	default:
-		ls.printHelp()
+		printHelp(opt.Name)
 		return nil
 	}
 }
 
-func getExeDirectory() string {
-	exePath, err := os.Executable()
-	if err != nil {
-		jufmt.Red.Println(err.Error())
-		return ""
-	}
-	exePath, err = filepath.Abs(exePath)
-	if err != nil {
-		jufmt.Red.Println(err.Error())
-		return ""
-	}
-	return filepath.Dir(exePath)
+// StartService is a lightweight entry point equivalent to StartServiceWithOptions
+// with name, description, and run only.
+func StartService(name, desc string, run func(context.Context)) error {
+	return StartServiceWithOptions(&Options{
+		Name:        name,
+		Description: desc,
+		Run:         run,
+	})
 }
 
 func changeWorkingDirectory(workDir string) {
@@ -128,31 +113,36 @@ func changeWorkingDirectory(workDir string) {
 	}
 }
 
-func (ls *linuxService) installService() error {
-	exePath, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("failed to get executable path: %w", err)
+func unitFilePath(opt *Options) string {
+	if opt.Linux.UnitPath != "" {
+		return opt.Linux.UnitPath
 	}
-	exePath, err = filepath.Abs(exePath)
-	if err != nil {
-		return fmt.Errorf("failed to get absolute executable path: %w", err)
-	}
-	workDir := filepath.Dir(exePath)
+	return fmt.Sprintf("/etc/systemd/system/%s.service", opt.Name)
+}
 
-	serviceContent := struct {
-		Desc    string
-		Path    string
-		WorkDir string
-	}{
-		Desc:    ls.desc,
-		Path:    exePath,
-		WorkDir: workDir,
+func buildUnitFileData(opt *Options) unitFileData {
+	return unitFileData{
+		Desc:       opt.Description,
+		After:      joinUnitDeps(opt.Linux.After),
+		Wants:      joinUnitDeps(opt.Linux.Wants),
+		Requires:   joinUnitDeps(opt.Linux.Requires),
+		Type:       opt.Linux.Type,
+		WorkDir:    opt.WorkDir,
+		ExecStart:  buildExecStart(opt.Executable, opt.Args),
+		EnvLines:   buildEnvLines(opt.Env),
+		Restart:    opt.Linux.Restart,
+		RestartSec: opt.Linux.RestartSec,
+		User:       opt.Linux.User,
+		Group:      opt.Linux.Group,
+		ExtraLines: buildExtraLines(opt.Linux.ExtraLines),
 	}
+}
 
-	serviceFile := fmt.Sprintf("/etc/systemd/system/%s.service", ls.name)
+func installService(opt *Options) error {
+	serviceFile := unitFilePath(opt)
 
 	if _, err := os.Stat(serviceFile); err == nil {
-		return fmt.Errorf("service %s already exists", ls.name)
+		return fmt.Errorf("service %s already exists", opt.Name)
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("failed to check service file: %w", err)
 	}
@@ -163,54 +153,56 @@ func (ls *linuxService) installService() error {
 	}
 	defer func() { _ = f.Close() }()
 
-	if err := serviceTmpl.Execute(f, serviceContent); err != nil {
+	if err := serviceTmpl.Execute(f, buildUnitFileData(opt)); err != nil {
 		return fmt.Errorf("failed to write service file: %w", err)
 	}
 
 	jufmt.Green.Println(fmt.Sprintf("Service file created: %s", serviceFile))
 
-	if !ls.runCmd("systemctl", cmdDaemonReload) {
+	if !runCmd("systemctl", cmdDaemonReload) {
 		return errors.New("systemctl daemon-reload failed")
 	}
-	if !ls.runCmd("systemctl", cmdEnable, ls.name) {
-		return fmt.Errorf("systemctl enable %s failed", ls.name)
+	if *opt.Linux.EnableOnInstall {
+		if !runCmd("systemctl", cmdEnable, opt.Name) {
+			return fmt.Errorf("systemctl enable %s failed", opt.Name)
+		}
 	}
-	jufmt.Green.Println(fmt.Sprintf("Service installed. Run '%s start' to start it.", ls.name))
+	jufmt.Green.Println(fmt.Sprintf("Service installed. Run '%s start' to start it.", opt.Name))
 	return nil
 }
 
-func (ls *linuxService) uninstallService() error {
-	ls.runCmd("systemctl", CmdStop, ls.name)
-	ls.runCmd("systemctl", cmdDisable, ls.name)
+func uninstallService(opt *Options) error {
+	runCmd("systemctl", CmdStop, opt.Name)
+	runCmd("systemctl", cmdDisable, opt.Name)
 
-	serviceFile := fmt.Sprintf("/etc/systemd/system/%s.service", ls.name)
+	serviceFile := unitFilePath(opt)
 	if err := os.Remove(serviceFile); err != nil && !os.IsNotExist(err) {
 		jufmt.Red.Println(fmt.Sprintf("Warning: failed to remove service file: %v", err))
 	} else if err == nil {
 		jufmt.Green.Println(fmt.Sprintf("Removed service file: %s", serviceFile))
 	}
 
-	if !ls.runCmd("systemctl", cmdDaemonReload) {
+	if !runCmd("systemctl", cmdDaemonReload) {
 		return errors.New("systemctl daemon-reload failed")
 	}
 	jufmt.Green.Println("Service uninstalled.")
 	return nil
 }
 
-func (ls *linuxService) systemctl(action string) error {
-	jufmt.Green.Println(fmt.Sprintf("Running: systemctl %s %s ...", action, ls.name))
-	args := []string{action, ls.name}
+func systemctl(name, action string) error {
+	jufmt.Green.Println(fmt.Sprintf("Running: systemctl %s %s ...", action, name))
+	args := []string{action, name}
 	if action == CmdStatus {
-		args = []string{action, "--no-pager", ls.name}
+		args = []string{action, "--no-pager", name}
 	}
-	if !ls.runCmd("systemctl", args...) {
-		return fmt.Errorf("systemctl %s %s failed", action, ls.name)
+	if !runCmd("systemctl", args...) {
+		return fmt.Errorf("systemctl %s %s failed", action, name)
 	}
 	jufmt.Green.Println("Done.")
 	return nil
 }
 
-func (ls *linuxService) runCmd(name string, args ...string) bool {
+func runCmd(name string, args ...string) bool {
 	cmd := exec.Command(name, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -221,8 +213,8 @@ func (ls *linuxService) runCmd(name string, args ...string) bool {
 	return err == nil
 }
 
-func (ls *linuxService) printHelp() {
-	fmt.Printf("Usage: %s [command]\n", ls.name)
+func printHelp(name string) {
+	fmt.Printf("Usage: %s [command]\n", name)
 	fmt.Println("Commands:")
 	fmt.Printf("  (no args)\tRun the business function directly\n")
 	fmt.Printf("  %s\tInstall system service (requires root)\n", jufmt.Blue.Sprintf("%s", CmdInstall))
