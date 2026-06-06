@@ -18,8 +18,8 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-// StartServiceWithOptions parses CLI arguments and runs or manages the service using opt.
-func StartServiceWithOptions(opt *Options) error {
+// StartWithOptions parses CLI arguments and runs or manages the service using opt.
+func StartWithOptions(opt *Options) error {
 	if err := normalizeOptions(opt); err != nil {
 		return err
 	}
@@ -68,10 +68,10 @@ func StartServiceWithOptions(opt *Options) error {
 	}
 }
 
-// StartService is a lightweight entry point equivalent to StartServiceWithOptions
+// StartService is a lightweight entry point equivalent to StartWithOptions
 // with name, description, and run only.
 func StartService(name, desc string, run func(context.Context)) error {
-	return StartServiceWithOptions(&Options{
+	return StartWithOptions(&Options{
 		Name:        name,
 		Description: desc,
 		Run:         run,

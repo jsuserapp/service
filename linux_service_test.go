@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestServiceTemplateRender(t *testing.T) {
@@ -107,8 +106,8 @@ func TestStartServiceEmptyName(t *testing.T) {
 	}
 }
 
-func TestStartServiceWithOptionsNil(t *testing.T) {
-	err := StartServiceWithOptions(nil)
+func TestStartWithOptionsNil(t *testing.T) {
+	err := StartWithOptions(nil)
 	if err == nil {
 		t.Fatal("expected error for nil options")
 	}

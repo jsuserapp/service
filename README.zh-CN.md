@@ -17,7 +17,7 @@ if err := service.StartService("myapp", "My application service", run); err != n
 ### 完整配置
 
 ```go
-if err := service.StartServiceWithOptions(&service.Options{
+if err := service.StartWithOptions(&service.Options{
     Name:        "myapp",
     Description: "My application service",
     Args:        []string{"--config", "/etc/myapp.yaml"},
@@ -53,7 +53,7 @@ if err := service.StartServiceWithOptions(&service.Options{
 
 ```go
 func StartService(name, desc string, run func(context.Context)) error
-func StartServiceWithOptions(opt *Options) error
+func StartWithOptions(opt *Options) error
 ```
 
 ### Options（通用字段）
