@@ -91,10 +91,22 @@ func StartWithOptions(opt *Options) error {
 		return systemctl(opt.Name, CmdRestart)
 	case CmdStatus:
 		return systemctl(opt.Name, CmdStatus)
+	case "systemd", "run", "serve":
+		return runService(opt)
 	default:
 		printHelp(opt.Name)
 		return nil
 	}
+}
+
+func runService(opt *Options) error {
+	if opt.Run == nil {
+		return errors.New("service run function is nil")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	opt.Run(ctx)
+	return nil
 }
 
 // StartService is a lightweight entry point equivalent to StartWithOptions

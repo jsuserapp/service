@@ -2,7 +2,11 @@ github.com/jsuserapp/jufmt v0.0.0-20260317015535-3de85f866035 h1:WWFhPl77XGJCfhp
 github.com/jsuserapp/jufmt v0.0.0-20260317015535-3de85f866035/go.mod h1:/Xh2A6j6ez8vVfqI5lA3BWbuFHBzscyjrkO8JaKeJSc=
 github.com/jsuserapp/jufmt v0.0.0-20260605083820-eada65c440c3 h1:Ooos8eD5CdL6U7weT/EnQNMSE0ilRUjktlyoPAK0dQs=
 github.com/jsuserapp/jufmt v0.0.0-20260605083820-eada65c440c3/go.mod h1:/Xh2A6j6ez8vVfqI5lA3BWbuFHBzscyjrkO8JaKeJSc=
+github.com/jsuserapp/jufmt v0.0.0-20260606085429-1fea88762239 h1:wmI0vxfIfu3zsqk0Nk2vv079VrTcI1F8cvz3LMk96og=
+github.com/jsuserapp/jufmt v0.0.0-20260606085429-1fea88762239/go.mod h1:/Xh2A6j6ez8vVfqI5lA3BWbuFHBzscyjrkO8JaKeJSc=
 golang.org/x/sys v0.42.0 h1:omrd2nAlyT5ESRdCLYdm3+fMfNFE/+Rf4bDIQImRJeo=
 golang.org/x/sys v0.42.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
 golang.org/x/sys v0.45.0 h1:dO4czNzziLiiXplLQgBCEpCvXQ3dnkn0SdaZSYdQ+FY=
 golang.org/x/sys v0.45.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
+golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
+golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
